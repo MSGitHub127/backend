@@ -1,75 +1,69 @@
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, Field
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.utils.function_calling import convert_to_openai_function
 from typing import Optional
 from datetime import datetime
+import os
 
 # --- CONFIGURATION ---
-MODEL_NAME = "gemini-2.5-pro" 
-# Key is loaded from main.py or env
+MODEL_NAME = "gemini-2.5-pro"
+# Key is loaded via main.py/dotenv
 
-# --- 1. DEFINE THE TOOLS ---
+# --- 1. DEFINE TOOLS ---
 
 class AddEventTool(BaseModel):
     """
-    Call this when the user wants to add a break, party, chore, or fixed event.
+    Adds a busy block (Break, Class, Chores).
+    CRITICAL: If user says "13th and 14th", call this tool TWICE (once for each date).
     """
-    name: str = Field(description="Name of the event (e.g. 'Break', 'Gym', 'Dinner')")
-    start_time: str = Field(description="Start time in strictly 'HH:MM' 24-hour format (e.g. '17:00' for 5pm).")
-    duration: int = Field(description="Duration in minutes. (e.g. 60 for 1 hour)")
+    name: str = Field(description="Name of event (e.g. 'Busy', 'Dentist')")
+    date: str = Field(description="Date in 'YYYY-MM-DD' format. Calculate based on current year 2026.")
+    start_time: str = Field(description="Start time in 'HH:MM' 24-hour format.")
+    duration: int = Field(description="Duration in minutes.")
+
+class RemoveEventTool(BaseModel):
+    """
+    Use this if the user says "I am free now", "Cancel that meeting", or "Undo".
+    This frees up the time slot for studying.
+    """
+    date: str = Field(description="Date of the event to remove (YYYY-MM-DD)")
+    start_time: Optional[str] = Field(None, description="Start time of event to remove (optional)")
 
 class UpdateProfileTool(BaseModel):
-    """Updates user study preferences."""
-    study_start: Optional[str] = Field(None, description="New start time HH:MM")
-    study_end: Optional[str] = Field(None, description="New end time HH:MM")
-    session_duration: Optional[int] = Field(None, description="Length of one study block in minutes")
+    """Updates general preferences (Wake time, etc)."""
+    study_start: Optional[str] = Field(None)
+    study_end: Optional[str] = Field(None)
+    session_duration: Optional[int] = Field(None)
 
 class StudyGuidanceTool(BaseModel):
-    """For advice on HOW to study a topic."""
-    topic_name: str = Field(description="The topic name")
-    specific_question: str = Field(description="The user's question")
+    """Advice on specific topics."""
+    topic_name: str = Field(description="Topic name")
+    specific_question: str = Field(description="User question")
 
-# Initialize LLM
+# Bind Tools
 llm = ChatGoogleGenerativeAI(model=MODEL_NAME, temperature=0.1)
-tools = [AddEventTool, UpdateProfileTool, StudyGuidanceTool]
+tools = [AddEventTool, RemoveEventTool, UpdateProfileTool, StudyGuidanceTool]
 llm_with_tools = llm.bind_tools(tools)
 
-# --- 2. THE SMART ROUTER ---
+# --- 2. ROUTER ---
 
 def analyze_user_message(user_message, current_state_context):
-    """
-    Analyzes intent and ensures strict time formatting.
-    """
-    # Get current time for the AI to understand "now" or "in 1 hour"
-    now = datetime.now().strftime("%H:%M")
+    # We give the AI the current date so it knows what "Tomorrow" or "13th Jan" means relative to today.
+    now_str = datetime.now().strftime("%A, %Y-%m-%d")
     
     system_prompt = f"""
-    You are 'PrepIn', an autonomous Scheduling Agent.
+    You are 'PrepIn', a smart Scheduling Agent.
     
-    CURRENT TIME: {now}
+    TODAY IS: {now_str}
+    
     USER CONTEXT:
     {current_state_context}
 
-    YOUR GOAL:
-    Translate natural language user requests into specific TOOL CALLS.
-
-    RULES FOR TIME:
-    1. Convert ALL times to **24-Hour Format** (HH:MM).
-       - "5pm" -> "17:00"
-       - "8 in the morning" -> "08:00"
-       - "After 5pm" -> "17:00" (Assume the start is the mentioned time).
-    2. If duration is vague ("a bit", "short break"), assume 15 minutes.
-    3. If duration is "an hour", use 60.
-
-    EXAMPLES:
-    - User: "I want a 1 hour break after 5pm"
-      -> Call AddEventTool(name="Break", start_time="17:00", duration=60)
-    
-    - User: "I'm tired, give me 30 mins off now"
-      -> (If current time is 14:00) -> Call AddEventTool(name="Rest", start_time="14:00", duration=30)
-
-    If no tool is needed, just reply as a helpful coach.
+    INSTRUCTIONS:
+    1. **Dates:** Always convert relative dates (e.g. "13th Jan", "Tomorrow") to strict 'YYYY-MM-DD'.
+    2. **Multiple Days:** If user says "13th and 14th", you MUST output TWO separate tool calls.
+    3. **Removals:** If user says "I'm actually free" or "Cancel break", use 'RemoveEventTool'.
+    4. **Times:** Convert to 24h format (5pm -> 17:00).
     """
     
     prompt = ChatPromptTemplate.from_messages([
@@ -80,10 +74,7 @@ def analyze_user_message(user_message, current_state_context):
     chain = prompt | llm_with_tools
     return chain.invoke({"input": user_message})
 
-# --- 3. ADVISOR (Unchanged) ---
-from langchain_core.output_parsers import StrOutputParser
-
+# (Keep generate_topic_advice same as before)
 def generate_topic_advice(topic_name, topic_metadata, specific_question):
-    advisor_llm = ChatGoogleGenerativeAI(model=MODEL_NAME, temperature=0.4)
-    # ... (Keep previous logic for advice) ...
-    return "Advice logic here" # Placeholder to keep file short, use previous version's logic
+    # ... (Same as previous code) ...
+    pass

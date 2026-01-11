@@ -1,1 +1,74 @@
 @import "tailwindcss";
+
+@layer base {
+  body {
+    @apply bg-[#050505] text-white font-sans antialiased;
+  }
+}
+
+/* --- FULLCALENDAR DEEP OVERRIDES --- */
+
+.fc {
+    --fc-border-color: rgba(255, 255, 255, 0.05);
+    --fc-now-indicator-color: #f43f5e;
+    --fc-today-bg-color: rgba(99, 102, 241, 0.02);
+    font-family: inherit;
+}
+
+/* Use 'separate' to prevent rendering crashes */
+.fc table {
+    border-collapse: separate !important; 
+    border-spacing: 0 !important;
+    font-size: 12px;
+}
+
+.fc-theme-standard td, .fc-theme-standard th {
+    border-color: var(--fc-border-color) !important;
+}
+
+/* Header & Columns */
+.fc-col-header-cell-cushion {
+    @apply text-xs font-medium text-gray-500 uppercase tracking-widest py-3 hover:text-white transition-colors;
+    text-decoration: none !important;
+}
+.fc-scrollgrid {
+    border: none !important; 
+}
+
+/* The Time Grid */
+.fc-timegrid-slot {
+    height: 3.5rem !important; 
+}
+.fc-timegrid-slot-lane {
+    border-bottom: 1px dashed rgba(255,255,255,0.03) !important; 
+}
+.fc-timegrid-slot-label-cushion {
+    @apply text-[10px] text-gray-600 font-mono;
+}
+
+/* The "NOW" Indicator */
+.fc-timegrid-now-indicator-line {
+    border-width: 2px !important;
+    box-shadow: 0 0 8px var(--fc-now-indicator-color);
+}
+.fc-timegrid-now-indicator-arrow {
+    border-width: 6px !important;
+    border-color: var(--fc-now-indicator-color) !important;
+}
+
+/* Events */
+.fc-event {
+    border: none !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    margin: 1px !important;
+}
+
+/* Hide Scrollbars */
+::-webkit-scrollbar {
+  width: 4px;
+}
+::-webkit-scrollbar-thumb {
+  background: #333;
+  border-radius: 4px;
+}

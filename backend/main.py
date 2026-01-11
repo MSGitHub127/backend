@@ -6,23 +6,29 @@ from dotenv import load_dotenv
 import shutil
 import os
 import json
+from datetime import datetime
 
 # Import modules
 from parser import parse_syllabus
 from scheduler import generate_schedule
-from coach import analyze_user_message, generate_topic_advice # Ensure this matches your imports
+from coach import analyze_user_message, generate_topic_advice
 
-load_dotenv() # Load API Key
+load_dotenv()
 
 app = FastAPI()
 
 app.add_middleware(
-    CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 # --- GLOBAL STATE ---
 db_topics = []
 db_events = []
+
 class GlobalState:
     profile = None
 
@@ -41,8 +47,8 @@ class UserProfile(BaseModel):
 
 class Event(BaseModel):
     name: str
-    day: str = "Today"
-    time: str 
+    date: str  
+    time: str  
     duration: int
 
 class ChatRequest(BaseModel):
@@ -66,65 +72,102 @@ async def upload_syllabus(file: UploadFile = File(...)):
     file_path = f"temp_{file.filename}"
     with open(file_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
+    
     global db_topics
     db_topics = parse_syllabus(file_path)
     os.remove(file_path)
+    
     if not state.profile:
         state.profile = UserProfile(name="Student")
+        
     return {"topics": db_topics, "schedule": refresh_schedule()}
 
 @app.post("/add-event")
 def add_event(event: Event):
     db_events.append(event)
-    return {"status": "success", "schedule": refresh_schedule(), "agent_message": f"Added {event.name} at {event.time}!"}
+    return {
+        "status": "success", 
+        "schedule": refresh_schedule(), 
+        "agent_message": f"Added {event.name} on {event.date}!"
+    }
 
 @app.post("/chat")
 async def chat(request: ChatRequest):
     if not state.profile:
         return {"reply": "Please upload a syllabus or set your profile first!"}
 
+    # --- CRITICAL FIX: FORMAT EVENTS AS TEXT, NOT JSON-LIKE DICTS ---
+    # This prevents curly braces {} from breaking the PromptTemplate
+    if db_events:
+        events_str = "\n".join([f"- {e.name} on {e.date} at {e.time} ({e.duration} mins)" for e in db_events])
+    else:
+        events_str = "No custom events yet."
+
+    today_str = datetime.now().strftime("%A, %Y-%m-%d")
+    
     context = f"""
-    User: {state.profile.name}
+    User Name: {state.profile.name}
+    Current Date: {today_str}
     Study Window: {state.profile.study_start} to {state.profile.study_end}
-    Existing Custom Events: {[e.name for e in db_events]}
+    Existing Custom Events:
+    {events_str}
     """
 
     try:
-        # 1. AI Analysis
+        # 1. Ask the Brain
         ai_response = analyze_user_message(request.message, context)
         
         response_payload = {"reply": ""}
         schedule_updated = False
+        actions_taken = []
 
-        # 2. Tool Execution
+        # 2. Execute Tools
         if ai_response.tool_calls:
             for tool_call in ai_response.tool_calls:
                 fname = tool_call["name"]
                 args = tool_call["args"]
-
-                print(f"🤖 Agent is calling tool: {fname} with args: {args}")
+                print(f"🤖 Tool: {fname} | Args: {args}")
 
                 if fname == "AddEventTool":
-                    # --- INTELLIGENCE CHECK ---
-                    # The Coach has already converted "5pm" to "17:00" in 'args'
-                    new_event = Event(name=args['name'], time=args['start_time'], duration=args['duration'])
+                    new_event = Event(
+                        name=args['name'], 
+                        date=args['date'], 
+                        time=args['start_time'], 
+                        duration=args['duration']
+                    )
                     db_events.append(new_event)
-                    
-                    response_payload["reply"] = f"Done! I've blocked out {args['duration']} mins for '{args['name']}' starting at {args['start_time']}."
+                    actions_taken.append(f"Added {args['name']} on {args['date']}")
                     schedule_updated = True
+
+                elif fname == "RemoveEventTool":
+                    target_date = args['date']
+                    target_time = args.get('start_time')
+                    
+                    initial_count = len(db_events)
+                    if target_time:
+                        db_events[:] = [e for e in db_events if not (e.date == target_date and e.time == target_time)]
+                    else:
+                        # Remove all events on that day if no specific time given
+                        db_events[:] = [e for e in db_events if e.date != target_date]
+                    
+                    if len(db_events) < initial_count:
+                        actions_taken.append(f"Cleared busy slots on {target_date}")
+                        schedule_updated = True
+                    else:
+                        actions_taken.append(f"No events found to remove on {target_date}")
 
                 elif fname == "UpdateProfileTool":
                     if args.get('study_start'): state.profile.study_start = args['study_start']
                     if args.get('study_end'): state.profile.study_end = args['study_end']
                     if args.get('session_duration'): state.profile.session_duration = args['session_duration']
-                    
-                    response_payload["reply"] = "Preferences updated. Reshuffling your calendar..."
+                    actions_taken.append("Updated preferences")
                     schedule_updated = True
 
-                elif fname == "StudyGuidanceTool":
-                    # (Keep advice logic here)
-                    response_payload["reply"] = "Here is some advice on that topic..." # Simplify for brevity
-
+            if actions_taken:
+                response_payload["reply"] = "✅ " + " & ".join(actions_taken) + "."
+            else:
+                response_payload["reply"] = "Processed."
+        
         else:
             response_payload["reply"] = ai_response.content
 
@@ -134,5 +177,5 @@ async def chat(request: ChatRequest):
         return response_payload
 
     except Exception as e:
-        print(f"❌ BACKEND ERROR: {e}")
-        return {"reply": f"I tripped over a wire. (Error: {str(e)})"}
+        print(f"❌ ERROR: {e}")
+        return {"reply": f"My internal clock glitched. ({str(e)})"}
